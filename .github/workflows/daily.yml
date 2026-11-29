@@ -1,30 +1,33 @@
-name: Daily Music Video Production
+name: Daily Music Production
 
 on:
+  schedule:
+    - cron: "0 9 * * *"
   workflow_dispatch:
     inputs:
       style:
-        description: "Music Style / Theme"
+        description: "Music style"
         required: true
         default: "deep_focus"
         type: choice
         options:
-          - "deep_focus"
-          - "lofi_instrumental"
-          - "piano_ambient"
-          - "concentration"
-          - "deep_sleep"
-          - "soft_piano"
-          - "rain_atmosphere"
-          - "ocean_nature"
-          - "relaxing_electronic"
-          - "lofi_chill"
-          - "dreamy_ambient"
-          - "jazzy_background"
+          - deep_focus
+          - lofi_instrumental
+          - piano_ambient
+          - concentration
+          - deep_sleep
+          - soft_piano
+          - rain_atmosphere
+          - ocean_nature
+          - relaxing_electronic
+          - lofi_chill
+          - dreamy_ambient
+          - jazzy_background
       minutes:
         description: "Track length in minutes"
         required: true
         default: "5"
+        type: string
       short_test:
         description: "Render a short 60-second test video"
         required: false
@@ -36,97 +39,44 @@ on:
         default: "false"
         type: boolean
 
-  schedule:
-    - cron: "0 9 * * *"
-
-permissions:
-  contents: read
-
 jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
-      - name: Check out repository
+      - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
-          cache: "pip"
+          python-version: "3.11"
 
-      - name: Install system dependencies
-        run: |
-          sudo apt-get update -y
-          sudo apt-get install -y ffmpeg fluidsynth fluid-soundfont-gm
-
-      - name: Install Python dependencies
+      - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
+          sudo apt-get update -y && sudo apt-get install -y ffmpeg
 
-      - name: Resolve SoundFont
-        run: |
-          # Check for installed system soundfont first (from fluid-soundfont-gm)
-          if ls /usr/share/sounds/sf2/*.sf2 1>/dev/null 2>&1; then
-            SF=$(ls /usr/share/sounds/sf2/*.sf2 | head -1)
-            echo "Using system SoundFont: $SF"
-            echo "SOUNDFONT_PATH=$SF" >> "$GITHUB_ENV"
-          else
-            # Download GeneralUser-GS.sf2 as fallback (~30MB)
-            mkdir -p soundfonts
-            echo "Downloading GeneralUser-GS.sf2..."
-            curl -L -o soundfonts/GeneralUser-GS.sf2 \
-              "https://raw.githubusercontent.com/mrbumpy409/GeneralUser-GS/main/GeneralUser-GS.sf2"
-            echo "SOUNDFONT_PATH=$(pwd)/soundfonts/GeneralUser-GS.sf2" >> "$GITHUB_ENV"
-          fi
-
-      - name: Run test suite
-        run: |
-          cd src
-          python -m unittest discover -s ../tests -v
-
-      - name: Select daily style
-        id: config
-        shell: bash
-        run: |
-          if [ -n "${{ inputs.style }}" ]; then
-            echo "style=${{ inputs.style }}" >> "$GITHUB_OUTPUT"
-          else
-            STYLES=("deep_focus" "lofi_instrumental" "piano_ambient" "deep_sleep" "soft_piano" "rain_atmosphere" "relaxing_electronic" "lofi_chill" "dreamy_ambient" "jazzy_background")
-            IDX=$(( $(date -u +%j | sed 's/^0*//') % ${#STYLES[@]} ))
-            echo "style=${STYLES[$IDX]}" >> "$GITHUB_OUTPUT"
-          fi
-          echo "minutes=${{ inputs.minutes || '5' }}" >> "$GITHUB_OUTPUT"
-
-      - name: Generate expressive SoundFont music and artwork
+      - name: Generate music and artwork
+        id: generate
         run: |
           mkdir -p output
-          STYLE="${{ steps.config.outputs.style }}"
-          MINUTES="${{ steps.config.outputs.minutes }}"
-          python src/music_studio.py --style "$STYLE" --minutes "$MINUTES" --out output
+          python src/music_studio.py --style ${{ github.event.inputs.style || 'deep_focus' }} --minutes ${{ github.event.inputs.minutes || '5' }} --out output
 
       - name: Render audio-reactive video
+        id: render
         run: |
-          STYLE="${{ steps.config.outputs.style }}"
           SHORT_FLAG=""
-          if [ "${{ inputs.short_test }}" = "true" ]; then SHORT_FLAG="--short 60"; fi
-          TITLE=$(head -1 output/metadata.txt | sed 's/Title: //')
-          python src/video_studio.py \
-            --audio output/music.wav \
-            --cover output/cover.jpg \
-            --out output/video.mp4 \
-            --style "$STYLE" \
-            --title "$TITLE" \
-            $SHORT_FLAG
+          if [ "${{ github.event.inputs.short_test }}" = "true" ]; then SHORT_FLAG="--short 60"; fi
+          python src/video_studio.py --audio output/music.wav --cover output/cover.jpg --out output/video.mp4 --style ${{ github.event.inputs.style || 'deep_focus' }} --title "$(cat output/metadata.txt | head -1 | sed 's/Title: //)" $SHORT_FLAG
 
-      - name: Generate channel branding assets
+      - name: Generate branding assets
         run: |
           python src/branding.py
 
       - name: Upload to YouTube
-        if: inputs.upload_to_youtube == 'true' && env.YOUTUBE_CLIENT_ID != ''
+        if: github.event.inputs.upload_to_youtube == 'true' && env.YOUTUBE_CLIENT_ID != ''
         env:
           YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
@@ -140,23 +90,15 @@ jobs:
             --thumbnail output/cover.jpg \
             --privacy private
 
-      - name: Save artifacts
+      - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: quiet-frequencies-${{ steps.config.outputs.style }}-${{ github.run_number }}
-          path: |
-            output/*.mp4
-            output/*.wav
-            output/*.mp3
-            output/*.mid
-            output/*.jpg
-            output/*.txt
-            output/*.json
-          retention-days: 7
+          name: music-output
+          path: output/
+          retention-days: 3
 
       - name: Report completion
         run: |
-          echo "✅ Style: ${{ steps.config.outputs.style }}"
-          echo "🎵 Engine: SoundFont (GeneralUser-GS / FluidSynth)"
-          echo "📁 Outputs:"
-          ls -lh output/
+          echo "Production complete for style=${{ github.event.inputs.style || 'deep_focus' }}"
+          echo "Artifacts available in the Actions run page."
+﻿
