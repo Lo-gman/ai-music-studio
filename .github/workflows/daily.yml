@@ -21,13 +21,21 @@ on:
           - "lofi_chill"
           - "dreamy_ambient"
           - "jazzy_background"
-          - "rainy_cafe"
-          - "forest_morning"
-          - "winter_cabin"
       minutes:
         description: "Track length in minutes"
         required: true
-        default: "3"
+        default: "5"
+      short_test:
+        description: "Render a short 60-second test video"
+        required: false
+        default: "false"
+        type: boolean
+      upload_to_youtube:
+        description: "Upload to YouTube (requires secrets)"
+        required: false
+        default: "false"
+        type: boolean
+
   schedule:
     - cron: "0 9 * * *"
 
@@ -37,6 +45,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 120
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -44,22 +53,39 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: "3.12"
           cache: "pip"
 
-      - name: Install system dependencies (FFmpeg)
+      - name: Install system dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg
+          sudo apt-get update -y
+          sudo apt-get install -y ffmpeg fluidsynth fluid-soundfont-gm
 
       - name: Install Python dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Run automated test suite
+      - name: Resolve SoundFont
         run: |
-          python -m unittest discover -s tests -v
+          # Check for installed system soundfont first (from fluid-soundfont-gm)
+          if ls /usr/share/sounds/sf2/*.sf2 1>/dev/null 2>&1; then
+            SF=$(ls /usr/share/sounds/sf2/*.sf2 | head -1)
+            echo "Using system SoundFont: $SF"
+            echo "SOUNDFONT_PATH=$SF" >> "$GITHUB_ENV"
+          else
+            # Download GeneralUser-GS.sf2 as fallback (~30MB)
+            mkdir -p soundfonts
+            echo "Downloading GeneralUser-GS.sf2..."
+            curl -L -o soundfonts/GeneralUser-GS.sf2 \
+              "https://raw.githubusercontent.com/mrbumpy409/GeneralUser-GS/main/GeneralUser-GS.sf2"
+            echo "SOUNDFONT_PATH=$(pwd)/soundfonts/GeneralUser-GS.sf2" >> "$GITHUB_ENV"
+          fi
+
+      - name: Run test suite
+        run: |
+          cd src
+          python -m unittest discover -s ../tests -v
 
       - name: Select daily style
         id: config
@@ -72,29 +98,49 @@ jobs:
             IDX=$(( $(date -u +%j | sed 's/^0*//') % ${#STYLES[@]} ))
             echo "style=${STYLES[$IDX]}" >> "$GITHUB_OUTPUT"
           fi
-          echo "minutes=${{ inputs.minutes || '3' }}" >> "$GITHUB_OUTPUT"
+          echo "minutes=${{ inputs.minutes || '5' }}" >> "$GITHUB_OUTPUT"
 
-      - name: Generate music, cover artwork, and metadata
+      - name: Generate expressive SoundFont music and artwork
         run: |
           mkdir -p output
           STYLE="${{ steps.config.outputs.style }}"
           MINUTES="${{ steps.config.outputs.minutes }}"
-          if [ -f "src/music_studio.py" ]; then
-            python src/music_studio.py --style "$STYLE" --minutes "$MINUTES" --out output
-          else
-            python music_studio.py --theme "$STYLE" --minutes "$MINUTES" --out output
-          fi
+          python src/music_studio.py --style "$STYLE" --minutes "$MINUTES" --out output
 
-      - name: Render video
+      - name: Render audio-reactive video
         run: |
           STYLE="${{ steps.config.outputs.style }}"
-          if [ -f "src/video_studio.py" ]; then
-            python src/video_studio.py --audio output/music.wav --cover output/cover.jpg --out output/video.mp4 --style "$STYLE" --title "$STYLE - Quiet Frequencies"
-          else
-            python music_studio.py --theme "$STYLE" --minutes "${{ steps.config.outputs.minutes }}" --out output --video --fps 12 --qc
-          fi
+          SHORT_FLAG=""
+          if [ "${{ inputs.short_test }}" = "true" ]; then SHORT_FLAG="--short 60"; fi
+          TITLE=$(head -1 output/metadata.txt | sed 's/Title: //')
+          python src/video_studio.py \
+            --audio output/music.wav \
+            --cover output/cover.jpg \
+            --out output/video.mp4 \
+            --style "$STYLE" \
+            --title "$TITLE" \
+            $SHORT_FLAG
 
-      - name: Save video and provenance as downloadable artifact
+      - name: Generate channel branding assets
+        run: |
+          python src/branding.py
+
+      - name: Upload to YouTube
+        if: inputs.upload_to_youtube == 'true' && env.YOUTUBE_CLIENT_ID != ''
+        env:
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+        run: |
+          python src/youtube_upload.py \
+            --file output/video.mp4 \
+            --title "$(cat output/video.title.txt 2>/dev/null || echo 'Quiet Frequencies - Ambient Music')" \
+            --description "$(cat output/video.description.txt 2>/dev/null || echo 'Original ambient soundscape.')" \
+            --tags "$(cat output/video.tags.txt 2>/dev/null || echo 'ambient, focus music')" \
+            --thumbnail output/cover.jpg \
+            --privacy private
+
+      - name: Save artifacts
         uses: actions/upload-artifact@v4
         with:
           name: quiet-frequencies-${{ steps.config.outputs.style }}-${{ github.run_number }}
@@ -102,8 +148,15 @@ jobs:
             output/*.mp4
             output/*.wav
             output/*.mp3
+            output/*.mid
             output/*.jpg
             output/*.txt
             output/*.json
-            library/*.json
           retention-days: 7
+
+      - name: Report completion
+        run: |
+          echo "✅ Style: ${{ steps.config.outputs.style }}"
+          echo "🎵 Engine: SoundFont (GeneralUser-GS / FluidSynth)"
+          echo "📁 Outputs:"
+          ls -lh output/

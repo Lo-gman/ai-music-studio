@@ -22,6 +22,13 @@ from synth_engine import (
 )
 
 try:
+    from midi_composer import compose_style_midi
+    from soundfont_engine import render_midi_to_wav, add_organic_texture, resolve_soundfont
+    HAS_SOUNDFONT = True
+except ImportError:
+    HAS_SOUNDFONT = False
+
+try:
     from PIL import Image, ImageDraw, ImageFont
     HAS_PIL = True
 except ImportError:
@@ -686,22 +693,45 @@ def generate_audio(style, minutes, seed=None, out_wav=None, out_mp3=None,
     dur = minutes * 60.0
     title, category, description = STYLE_META[style]
 
-    arranger = ARRANGERS[style]
-    audio = arranger(dur, seed=seed)
-
-    fade = int(SR * 8)
-    n = len(audio)
-    env = np.ones(n, dtype=np.float32)
-    env[:fade] = np.linspace(0, 1, fade)
-    env[-fade:] = np.linspace(1, 0, fade)
-    audio = audio * env
-
     wav_path = out_wav or f"output/{style}.wav"
     mp3_path = out_mp3 or f"output/{style}.mp3"
     out_dir = os.path.dirname(wav_path) or "output"
     os.makedirs(out_dir, exist_ok=True)
+    midi_path = os.path.join(out_dir, "music.mid")
 
-    _write_wav(wav_path, audio, SR)
+    synthesis_type = "soundfont_multisampled_midi"
+    used_soundfont = None
+
+    rendered_via_soundfont = False
+    if HAS_SOUNDFONT:
+        try:
+            print(f"[MusicStudio] Generating expressive MIDI for {style} ({minutes}m, seed={seed})...")
+            mid, texture = compose_style_midi(style, minutes, seed=seed)
+            mid.save(midi_path)
+            print(f"[MusicStudio] Saved MIDI to {midi_path}")
+
+            used_soundfont = resolve_soundfont()
+            render_midi_to_wav(midi_path, wav_path, soundfont_path=used_soundfont, sr=SR)
+            add_organic_texture(wav_path, texture_type=texture)
+            rendered_via_soundfont = True
+            print(f"[MusicStudio] Successfully synthesized realistic SoundFont audio to {wav_path}")
+        except Exception as e:
+            print(f"[MusicStudio] SoundFont rendering encountered issue: {e}. Falling back to procedural synth...")
+            rendered_via_soundfont = False
+
+    if not rendered_via_soundfont:
+        synthesis_type = "additive_subtractive_procedural"
+        arranger = ARRANGERS[style]
+        audio = arranger(dur, seed=seed)
+
+        fade = int(SR * 8)
+        n = len(audio)
+        env = np.ones(n, dtype=np.float32)
+        env[:fade] = np.linspace(0, 1, fade)
+        env[-fade:] = np.linspace(1, 0, fade)
+        audio = audio * env
+        _write_wav(wav_path, audio, SR)
+
     mp3_ok = _to_mp3(wav_path, mp3_path)
     if not mp3_ok:
         mp3_path = None
@@ -719,11 +749,13 @@ def generate_audio(style, minutes, seed=None, out_wav=None, out_mp3=None,
         "seconds": dur,
         "seed": seed,
         "sample_rate": SR,
-        "arrangement": "original_procedural",
-        "synthesis": "additive_subtractive_procedural",
+        "arrangement": "expressive_midi_voice_lead",
+        "synthesis": synthesis_type,
+        "soundfont": os.path.basename(used_soundfont) if used_soundfont else "none",
+        "midi": midi_path if os.path.isfile(midi_path) else None,
         "instruments": _style_instruments(style),
         "chord_progression": _style_progression(style),
-        "effects": ["reverb", "delay", "chorus", "compression", "fade_in_out"],
+        "effects": ["soundfont_envelope", "organic_texture", "reverb", "mastering"],
         "wav": wav_path,
         "mp3": mp3_path,
         "cover": cover_path,
