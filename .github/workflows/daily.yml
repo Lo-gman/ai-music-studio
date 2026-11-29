@@ -101,4 +101,3 @@ jobs:
         run: |
           echo "Production complete for style=${{ github.event.inputs.style || 'deep_focus' }}"
           echo "Artifacts available in the Actions run page."
-﻿
