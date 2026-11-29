@@ -59,6 +59,38 @@ jobs:
           pip install $(grep -v -E "^(tinysoundfont|pyaudio)" requirements.txt)
           sudo apt-get update -y && sudo apt-get install -y ffmpeg libportaudio2 libportaudio-dev portaudio19-dev
 
+      - name: Find PortAudio package
+        run: |
+          apt-cache search portaudio
+
+      - name: Verify PortAudio installation
+        run: |
+          dpkg -l | grep portaudio
+          find /usr -name "portaudio.h" 2>/dev/null || echo "portaudio.h not found in system"
+
+      - name: Report build status
+        run: |
+          echo "=== pyaudio Build Status Report ==="
+          echo ""
+          echo "1. PortAudio packages installed:"
+          dpkg -l | grep portaudio | awk '{print "   " $1 " " $2 " " $3}'
+          echo ""
+          echo "2. PortAudio header files:"
+          if [ -f /usr/include/portaudio.h ]; then
+            echo "   ✅ /usr/include/portaudio.h found"
+          else
+            echo "   ❌ /usr/include/portaudio.h NOT found"
+          fi
+          echo ""
+          echo "3. Python packages related to audio:"
+          pip list 2>/dev/null | grep -i -E "pyaudio|tinysoundfont|portaudio" || echo "   No matching packages found"
+          echo ""
+          echo "4. Build environment:"
+          gcc --version | head -1
+          python --version
+          echo ""
+          echo "=== End of Report ==="
+
       - name: Generate music and artwork
         id: generate
         run: |
