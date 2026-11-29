@@ -34,6 +34,12 @@ try:
 except ImportError:
     HAS_PIL = False
 
+try:
+    from artwork_generator import ArtworkGenerator
+    HAS_ARTWORK_GEN = True
+except ImportError:
+    HAS_ARTWORK_GEN = False
+
 
 # ---------------------------------------------------------------------------
 # Note utilities
@@ -737,7 +743,19 @@ def generate_audio(style, minutes, seed=None, out_wav=None, out_mp3=None,
         mp3_path = None
 
     cover_path = os.path.join(out_dir, "cover.jpg")
-    make_cover(cover_path, style, title)
+    thumb_path = os.path.join(out_dir, "cover_thumb.jpg")
+
+    artist = ArtworkGenerator()
+    cover_ok, cover_provider = artist.generate_cover(style, title, seed, cover_path)
+    thumb_ok, thumb_provider = artist.generate_thumbnail(style, title, cover_path if cover_ok else None, thumb_path)
+
+    prov_art = {
+        "cover_path": cover_path if cover_ok else None,
+        "cover_provider": cover_provider,
+        "thumbnail_path": thumb_path if thumb_ok else None,
+        "thumbnail_provider": thumb_provider,
+    }
+
 
     prov = {
         "generated_at": datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z"),
